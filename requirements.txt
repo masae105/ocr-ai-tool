@@ -8,3 +8,8 @@ flask
 python-dotenv
 openai
 brotlicffi==1.2.0.2
+fastapi
+uvicorn[standard]
+python-multipart
+pydantic
+google-genai

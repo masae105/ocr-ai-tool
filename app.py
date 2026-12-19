@@ -23,19 +23,49 @@ sys.path.append(
 
 from main import process_invoice
 from excel import save_to_excel
-from database import get_db, save_invoice_record, init_db
+from database import ADMIN_USERNAME, get_db, save_invoice_record, init_db
 from datetime import datetime, timezone, timedelta
 from werkzeug.security import check_password_hash
 
 load_dotenv()
+
+AUTH_ENABLED = os.getenv("AUTH_ENABLED", "false").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 
 app = Flask(__name__)
 app.secret_key = os.environ["SECRET_KEY"]
 
 init_db()
 
+@app.context_processor
+def inject_auth_settings():
+    return {"auth_enabled": AUTH_ENABLED}
+
+
+def _current_user_id():
+    if AUTH_ENABLED:
+        return session["user_id"]
+
+    conn = get_db()
+    user = conn.execute(
+        "SELECT id FROM users WHERE username = ?",
+        (ADMIN_USERNAME,),
+    ).fetchone()
+    conn.close()
+    if user is None:
+        raise RuntimeError("ローカル利用者がデータベースに存在しません。")
+    return user["id"]
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
+    if not AUTH_ENABLED:
+        return redirect(url_for("index"))
+
     message = ""
 
     if request.method == "POST":
@@ -69,13 +99,15 @@ def login():
 
 @app.route("/logout")
 def logout():
+    if not AUTH_ENABLED:
+        return redirect(url_for("index"))
     session.clear()
     return redirect(url_for("login"))
 
 @app.route("/history")
 def history():
 
-    if "username" not in session:
+    if AUTH_ENABLED and "username" not in session:
         return redirect(url_for("login"))
 
     conn = get_db()
@@ -85,7 +117,7 @@ def history():
         FROM invoice_records
         WHERE user_id = ?
         ORDER BY id DESC
-    """, (session["user_id"],)).fetchall()
+    """, (_current_user_id(),)).fetchall()
 
     conn.close()
 
@@ -109,7 +141,7 @@ def history():
 
 @app.route("/history/<int:record_id>")
 def history_detail(record_id):
-    if "username" not in session:
+    if AUTH_ENABLED and "username" not in session:
         return redirect(url_for("login"))
 
     conn = get_db()
@@ -121,7 +153,7 @@ def history_detail(record_id):
         AND user_id = ?
     """, (
         record_id,
-        session["user_id"]
+        _current_user_id()
     )).fetchone()
 
     details = conn.execute("""
@@ -154,7 +186,7 @@ def history_detail(record_id):
 @app.route("/history/<int:record_id>/delete", methods=["POST"])
 def delete_history(record_id):
 
-    if "username" not in session:
+    if AUTH_ENABLED and "username" not in session:
         return redirect(url_for("login"))
 
     conn = get_db()
@@ -166,7 +198,7 @@ def delete_history(record_id):
         AND user_id = ?
     """, (
         record_id,
-        session["user_id"]
+        _current_user_id()
     )).fetchone()
 
     if record is None:
@@ -184,7 +216,7 @@ def delete_history(record_id):
         AND user_id = ?
     """, (
         record_id,
-        session["user_id"]
+        _current_user_id()
     ))
 
     conn.commit()
@@ -195,7 +227,7 @@ def delete_history(record_id):
 @app.route("/", methods=["GET", "POST"])
 def index():
 
-    if "username" not in session:
+    if AUTH_ENABLED and "username" not in session:
         return redirect(url_for("login"))
 
     message = ""
@@ -240,7 +272,7 @@ def index():
                     print(f"OCR処理終了: {elapsed:.2f}秒")
 
                     save_invoice_record(
-                        session["user_id"],
+                        _current_user_id(),
                         file.filename,
                         data
                     )
@@ -313,7 +345,7 @@ def index():
 @app.route("/download")
 def download():
 
-    if "username" not in session:
+    if AUTH_ENABLED and "username" not in session:
         return redirect(url_for("login"))
 
     output_path = os.path.join(

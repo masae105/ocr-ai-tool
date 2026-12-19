@@ -38,9 +38,9 @@ def clean_amount(value):
         value = value.replace(old, new)
 
 
-    # カンマ、円、空白削除
+    # 通貨記号、カンマ、円、空白削除
     value = re.sub(
-        r"[¥￥円,\s]",
+        r"[¥￥\\円,\s]",
         "",
         value
     )

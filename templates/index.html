@@ -15,7 +15,9 @@
 
         <nav class="header-nav">
             <a href="{{ url_for('history') }}">解析履歴</a>
-            <a href="{{ url_for('logout') }}">ログアウト</a>
+            {% if auth_enabled %}
+                <a href="{{ url_for('logout') }}">ログアウト</a>
+            {% endif %}
         </nav>
     </header>
 

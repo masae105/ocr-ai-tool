@@ -6,11 +6,13 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-DEFAULT_PROVIDER = "mock"
+DEFAULT_PROVIDER = "gemini"
+DEFAULT_GEMINI_MODEL = "gemini-helium"
 
 SUPPORTED_PROVIDERS = {
     "mock": "mock",
     "openai": "openai",
+    "gemini": "gemini",
 }
 
 _ALLOWED_PROVIDER_NAMES = frozenset(SUPPORTED_PROVIDERS.keys())
@@ -53,7 +55,7 @@ def get_provider_name() -> str:
 
     warnings.warn(
         (
-            f"AI_PROVIDER の値が不正です（許可: mock, openai）。"
+            f"AI_PROVIDER の値が不正です（許可: mock, openai, gemini）。"
             f'"{DEFAULT_PROVIDER}" を使用します。'
         ),
         UserWarning,
@@ -74,3 +76,22 @@ def get_openai_api_key() -> str | None:
         return None
     key = raw.strip()
     return key or None
+
+
+def get_gemini_api_key() -> str | None:
+    """環境変数 GEMINI_API_KEY を返します。キーの値はログ出力しません。"""
+    _load_dotenv_once()
+
+    raw = os.environ.get("GEMINI_API_KEY")
+    if raw is None:
+        return None
+    key = raw.strip()
+    return key or None
+
+
+def get_gemini_model() -> str:
+    """環境変数 GEMINI_MODEL を返し、未設定時は既定モデルを使います。"""
+    _load_dotenv_once()
+
+    raw = os.environ.get("GEMINI_MODEL")
+    return raw.strip() if raw and raw.strip() else DEFAULT_GEMINI_MODEL

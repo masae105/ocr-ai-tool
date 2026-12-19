@@ -23,7 +23,7 @@ IMAGE_EXTENSIONS = (
     ".jpeg",
 )
 
-def process_invoice(file_path):
+def process_invoice(file_path, include_ai_analysis=True):
     """
     1枚の請求書画像を解析する処理
 
@@ -97,12 +97,13 @@ def process_invoice(file_path):
     # 書類タイプ追加
     data["書類タイプ"] = f"請求書（Layout {layout}）"
 
-    # Phase2 AI解析
-    ai_service = AIService()
-    ai_result = ai_service.analyze(data)
+    if include_ai_analysis:
+        # Phase2 AI解析
+        ai_service = AIService()
+        ai_result = ai_service.analyze(data)
 
-    # AI結果を追加
-    data["ai_result"] = ai_result
+        # AI結果を追加
+        data["ai_result"] = ai_result
 
     return data
 

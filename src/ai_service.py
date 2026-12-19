@@ -1,7 +1,13 @@
+import logging
+
 from ai_config import get_provider_name
+from ai_gemini_provider import GeminiProvider
 from ai_mock_provider import MockAIProvider
 from ai_provider import AIProvider
 from ai_openai_provider import OpenAIProvider
+
+
+logger = logging.getLogger(__name__)
 
 
 def _create_provider(provider_name: str) -> AIProvider:
@@ -11,6 +17,9 @@ def _create_provider(provider_name: str) -> AIProvider:
 
     if provider_name == "openai":
         return OpenAIProvider()
+
+    if provider_name == "gemini":
+        return GeminiProvider()
 
     return MockAIProvider()
 
@@ -48,4 +57,8 @@ class AIService:
         try:
             return self.provider.analyze(data)
         except Exception:
+            logger.exception(
+                "AI解析に失敗しました (provider=%s)",
+                self._provider_name,
+            )
             return self._build_fallback_result()

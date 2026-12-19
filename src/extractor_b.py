@@ -4,6 +4,11 @@ import os
 
 from amount_cleaner import clean_amount
 from detail_cleaner import clean_details
+from invoice_parser_utils import (
+    extract_company_name,
+    extract_invoice_date,
+    extract_simple_detail,
+)
 
 
 def load_invoice_patterns():
@@ -29,20 +34,8 @@ def extract_b(text):
     # ------------------------
     # 会社名抽出
     # ------------------------
-    companies = re.findall(
-    r"株式会社\s*[A-Za-zＡ-Ｚａ-ｚ0-9一-龥ぁ-んァ-ヶー・＆&.-]{1,20}",
-    text
-    )
-
-    companies = [
-        c.strip()
-        for c in companies
-        if "御中" not in c
-    ]
-
-    if companies:
-        company_name = max(companies, key=len)
-
+    company_name = extract_company_name(text)
+    if company_name:
         data["会社名"] = (
             company_name
             .replace(" ", "")
@@ -51,21 +44,9 @@ def extract_b(text):
     # ------------------------
     # 請求日抽出
     # ------------------------
-    for keyword in patterns["請求日"]:
-
-        date = re.search(
-            rf"{keyword}.*?(\d{{4}}[\s年/-]*\d{{1,2}}[\s月/-]*\d{{1,2}}日?)",
-            text
-        )
-
-        if date:
-
-            data["請求日"] = (
-                date.group(1)
-                .replace(" ", "")
-            )
-
-            break
+    invoice_date = extract_invoice_date(text, patterns["請求日"])
+    if invoice_date:
+        data["請求日"] = invoice_date
 
     # ------------------------
     # 合計金額抽出
@@ -120,6 +101,11 @@ def extract_b(text):
         line = line.strip()
 
         if not line:
+            continue
+
+        simple_detail = extract_simple_detail(line)
+        if simple_detail:
+            data["明細"].append(simple_detail)
             continue
 
         # ------------------------

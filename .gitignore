@@ -220,5 +220,7 @@ output/
 
 # Local development
 database.db
+data/invoices.db*
+data/uploads/
 .vscode/
 temp/

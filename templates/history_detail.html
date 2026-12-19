@@ -14,11 +14,13 @@
     <div class="header">
         <div class="logo">OCR AI Tool</div>
 
-        <div>
-            {{ session["username"] }} さん
-            |
-            <a href="/logout">ログアウト</a>
-        </div>
+        {% if auth_enabled %}
+            <div>
+                {{ session["username"] }} さん
+                |
+                <a href="/logout">ログアウト</a>
+            </div>
+        {% endif %}
     </div>
 
     <div class="hero">
