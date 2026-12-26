@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent } from "react";
+import { prepareImageForUpload } from "./prepareImageForUpload";
 import type {
   DocumentListResponse,
   InvoiceRecordSchema,
@@ -30,9 +31,6 @@ const ACCOUNT_TITLES = [
   "車両費",
   "その他",
 ];
-const MAX_UPLOAD_IMAGE_BYTES = 4 * 1024 * 1024;
-const MAX_UPLOAD_IMAGE_DIMENSION = 2560;
-
 type QueueStatus = "waiting" | "processing" | "complete" | "error";
 type AnalysisMode = "hybrid" | "ai_only";
 type WorkspaceView = "workspace" | "history";
@@ -134,78 +132,6 @@ function formatDateInput(value: Date): string {
   const month = String(value.getMonth() + 1).padStart(2, "0");
   const day = String(value.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
-}
-
-async function prepareImageForUpload(file: File): Promise<File> {
-  if (!file.type.startsWith("image/")) return file;
-
-  const image = await createImageBitmap(file);
-  try {
-    const longestSide = Math.max(image.width, image.height);
-    const isBrowserSupportedType =
-      file.type === "image/png" || file.type === "image/jpeg";
-    if (
-      file.size <= MAX_UPLOAD_IMAGE_BYTES &&
-      longestSide <= MAX_UPLOAD_IMAGE_DIMENSION &&
-      isBrowserSupportedType
-    ) {
-      return file;
-    }
-
-    const scale = Math.min(1, MAX_UPLOAD_IMAGE_DIMENSION / longestSide);
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.round(image.width * scale);
-    canvas.height = Math.round(image.height * scale);
-    const context = canvas.getContext("2d");
-    if (!context) {
-      throw new Error("画像の圧縮を開始できませんでした。");
-    }
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
-
-    const outputType = file.type === "image/png" ? "image/png" : "image/jpeg";
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (result) => {
-          if (result) resolve(result);
-          else reject(new Error("画像を圧縮できませんでした。"));
-        },
-        outputType,
-        outputType === "image/jpeg" ? 0.88 : undefined,
-      );
-    });
-
-    if (
-      outputType === "image/png" &&
-      blob.size > MAX_UPLOAD_IMAGE_BYTES
-    ) {
-      const jpegBlob = await new Promise<Blob>((resolve, reject) => {
-        canvas.toBlob(
-          (result) => {
-            if (result) resolve(result);
-            else reject(new Error("画像を圧縮できませんでした。"));
-          },
-          "image/jpeg",
-          0.88,
-        );
-      });
-      const jpegName = `${file.name.replace(/\.[^.]+$/, "")}.jpg`;
-      return new File([jpegBlob], jpegName, {
-        type: "image/jpeg",
-        lastModified: file.lastModified,
-      });
-    }
-
-    const outputName =
-      outputType === file.type
-        ? file.name
-        : `${file.name.replace(/\.[^.]+$/, "")}.jpg`;
-    return new File([blob], outputName, {
-      type: outputType,
-      lastModified: file.lastModified,
-    });
-  } finally {
-    image.close();
-  }
 }
 
 function App() {
