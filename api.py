@@ -85,9 +85,11 @@ def _excel_display_width(value: object) -> int:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    if bool(os.environ.get("BASIC_AUTH_USERNAME")) != bool(
-        os.environ.get("BASIC_AUTH_PASSWORD")
-    ):
+    username_set = bool(os.environ.get("BASIC_AUTH_USERNAME"))
+    password_set = bool(os.environ.get("BASIC_AUTH_PASSWORD"))
+    if not username_set and not password_set:
+        logger.warning("Basic認証は無効です。ユーザー名とパスワードが未設定または空です。")
+    elif username_set != password_set:
         logger.warning("Basic認証の設定が片方のみのため、認証は無効です。")
     init_db()
     init_document_db()
