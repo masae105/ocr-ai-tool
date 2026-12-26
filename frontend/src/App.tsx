@@ -1059,7 +1059,7 @@ function App() {
       </header>
 
       <main className="mx-auto max-w-[1600px] px-4 py-6 sm:px-8 sm:py-8">
-        <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+        <div className="view-header mb-5 flex flex-wrap items-end justify-between gap-3">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.16em] text-emerald-800">
               {activeView === "workspace"
@@ -1070,7 +1070,7 @@ function App() {
               {activeView === "workspace" ? "書類の確認・修正" : "保存済み一覧"}
             </h1>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="view-tabs flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setActiveView("workspace")}
@@ -1133,7 +1133,7 @@ function App() {
                 ファイルは1件ずつ順番に解析します
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="mobile-export-actions flex flex-wrap items-center gap-2 text-xs">
               <label className="flex items-center gap-2 text-slate-600">
                 解析モード
                 <select
@@ -1266,7 +1266,7 @@ function App() {
                   解析結果は自動保存されます。期間や確認状態で絞り込めます。
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="mobile-export-actions flex flex-wrap items-center gap-2 text-xs">
                 <span className="rounded-full bg-emerald-50 px-3 py-1.5 font-medium text-emerald-800">
                   {filteredHistoryRecords.length}件
                 </span>
@@ -1309,13 +1309,13 @@ function App() {
             </div>
 
             <form
-              className="flex flex-wrap items-end gap-3 border-b border-slate-100 bg-slate-50/70 px-5 py-4"
+              className="history-filters flex flex-wrap items-end gap-3 border-b border-slate-100 bg-slate-50/70 px-5 py-4"
               onSubmit={(event) => {
                 event.preventDefault();
                 void loadHistory(historyStartDate, historyEndDate);
               }}
             >
-              <label className="text-xs font-semibold text-slate-600">
+              <label className="history-filter-field text-xs font-semibold text-slate-600">
                 開始日
                 <input
                   type="date"
@@ -1324,7 +1324,7 @@ function App() {
                   className="mt-1 block rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-normal text-slate-800"
                 />
               </label>
-              <label className="text-xs font-semibold text-slate-600">
+              <label className="history-filter-field text-xs font-semibold text-slate-600">
                 終了日
                 <input
                   type="date"
@@ -1333,7 +1333,7 @@ function App() {
                   className="mt-1 block rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-normal text-slate-800"
                 />
               </label>
-              <label className="text-xs font-semibold text-slate-600">
+              <label className="history-filter-field history-invoice-filter text-xs font-semibold text-slate-600">
                 インボイス登録番号
                 <select
                   value={invoiceNumberFilter}
@@ -1354,7 +1354,7 @@ function App() {
                   <option value="without_number">登録番号なし</option>
                 </select>
               </label>
-              <label className="flex items-center gap-2 pb-2 text-xs font-semibold text-slate-600">
+              <label className="history-review-filter flex items-center gap-2 pb-2 text-xs font-semibold text-slate-600">
                 <input
                   type="checkbox"
                   checked={showNeedsReviewOnly}
@@ -1431,7 +1431,7 @@ function App() {
                 {filteredHistoryRecords.map((document, index) => (
                   <div
                     key={document.id ?? `${document.filename}-${index}`}
-                    className={`flex items-center gap-3 px-3 py-2 sm:px-4 ${
+                    className={`history-document-row flex flex-col items-stretch gap-2 px-3 py-3 sm:flex-row sm:items-center sm:gap-3 sm:py-2 sm:px-4 ${
                       selectedHistoryId === document.id
                         ? "bg-emerald-50/70"
                         : "hover:bg-slate-50"
@@ -1444,7 +1444,7 @@ function App() {
                         setHistoryValidationErrors([]);
                       }}
                       aria-pressed={selectedHistoryId === document.id}
-                      className="flex min-w-0 flex-1 items-center gap-3 py-1 text-left"
+                      className="history-document-select flex min-w-0 flex-1 items-center gap-3 py-1 text-left"
                     >
                       <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-xs font-semibold text-slate-600">
                         {index + 1}
@@ -1473,21 +1473,23 @@ function App() {
                         </span>
                       </span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => void reanalyzeHistoryRecord(document)}
-                      disabled={reanalyzingId !== null}
-                      className="shrink-0 rounded-md border border-emerald-200 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-50 disabled:cursor-wait disabled:opacity-50"
-                    >
-                      {reanalyzingId === document.id ? "再解析中..." : "再解析"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void deleteHistoryRecord(document)}
-                      className="shrink-0 rounded-md border border-red-200 px-2.5 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-50"
-                    >
-                      削除
-                    </button>
+                    <div className="history-document-actions flex shrink-0 justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void reanalyzeHistoryRecord(document)}
+                        disabled={reanalyzingId !== null}
+                        className="shrink-0 rounded-md border border-emerald-200 px-3 py-2 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-50 disabled:cursor-wait disabled:opacity-50"
+                      >
+                        {reanalyzingId === document.id ? "再解析中..." : "再解析"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deleteHistoryRecord(document)}
+                        className="shrink-0 rounded-md border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 transition hover:bg-red-50"
+                      >
+                        削除
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>

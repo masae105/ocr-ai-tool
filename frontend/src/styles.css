@@ -18,7 +18,7 @@
 }
 
 body {
-  min-width: 360px;
+  min-width: 0;
   min-height: 100vh;
   margin: 0;
 }
@@ -37,4 +37,72 @@ input:focus-visible {
 ::selection {
   color: #12392e;
   background: #cce9df;
+}
+
+@media (max-width: 640px) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  button {
+    min-height: 44px;
+    touch-action: manipulation;
+  }
+
+  .view-header {
+    align-items: stretch;
+  }
+
+  .view-tabs {
+    width: 100%;
+  }
+
+  .view-tabs > button {
+    flex: 1 1 140px;
+  }
+
+  .mobile-export-actions {
+    width: 100%;
+  }
+
+  .mobile-export-actions > button {
+    flex: 1 1 calc(50% - 0.5rem);
+    min-width: 0;
+    white-space: normal;
+  }
+
+  .history-filter-field {
+    flex: 1 1 140px;
+    min-width: 0;
+  }
+
+  .history-filter-field input,
+  .history-filter-field select {
+    width: 100%;
+  }
+
+  .history-invoice-filter,
+  .history-review-filter {
+    flex-basis: 100%;
+  }
+
+  .history-document-select {
+    width: 100%;
+  }
+
+  .history-document-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .history-document-actions {
+    width: 100%;
+  }
+
+  .history-document-actions > button {
+    flex: 1 1 0;
+  }
 }
