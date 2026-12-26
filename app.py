@@ -125,8 +125,10 @@ def history():
 
     records = [
         dict(record) | {
-            "created_at": datetime.fromisoformat(
-                record["created_at"]
+            "created_at": (
+                datetime.fromisoformat(record["created_at"])
+                if isinstance(record["created_at"], str)
+                else record["created_at"]
             ).replace(tzinfo=timezone.utc).astimezone(jst).strftime(
                 "%Y-%m-%d %H:%M:%S"
             )
@@ -171,8 +173,10 @@ def history_detail(record_id):
     jst = timezone(timedelta(hours=9))
 
     record = dict(record)
-    record["created_at"] = datetime.fromisoformat(
-        record["created_at"]
+    record["created_at"] = (
+        datetime.fromisoformat(record["created_at"])
+        if isinstance(record["created_at"], str)
+        else record["created_at"]
     ).replace(tzinfo=timezone.utc).astimezone(jst).strftime(
         "%Y-%m-%d %H:%M:%S"
     )

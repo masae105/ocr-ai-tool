@@ -4,6 +4,15 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+from db_backend import (
+    Connection,
+    PostgresConnection,
+    add_missing_columns,
+    begin_document_write,
+    connect,
+    id_column,
+)
+
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 DATA_DIR = PROJECT_ROOT / "data"
@@ -12,9 +21,8 @@ DATABASE_PATH = DATA_DIR / "invoices.db"
 
 
 @contextmanager
-def _connection() -> Iterator[sqlite3.Connection]:
-    connection = sqlite3.connect(DATABASE_PATH, timeout=10)
-    connection.row_factory = sqlite3.Row
+def _connection() -> Iterator[Connection]:
+    connection = connect(DATABASE_PATH, timeout=10)
     try:
         yield connection
     finally:
@@ -26,10 +34,16 @@ def init_document_db() -> None:
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 
     with _connection() as connection:
+        integer_type = "BIGINT" if isinstance(connection, PostgresConnection) else "INTEGER"
+        timestamp_default = (
+            "(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')"
+            if isinstance(connection, PostgresConnection)
+            else "CURRENT_TIMESTAMP"
+        )
         connection.execute(
-            """
+            f"""
             CREATE TABLE IF NOT EXISTS documents (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {id_column(connection)},
                 filename TEXT NOT NULL,
                 document_type TEXT NOT NULL,
                 transaction_date TEXT NOT NULL DEFAULT '',
@@ -37,12 +51,12 @@ def init_document_db() -> None:
                 account_title TEXT NOT NULL DEFAULT '',
                 invoice_number TEXT,
                 tax_breakdown TEXT NOT NULL DEFAULT '',
-                total_amount INTEGER NOT NULL DEFAULT 0,
+                total_amount {integer_type} NOT NULL DEFAULT 0,
                 items_json TEXT NOT NULL DEFAULT '[]',
                 file_path TEXT NOT NULL,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                created_at TEXT NOT NULL DEFAULT {timestamp_default},
                 amount_check TEXT NOT NULL DEFAULT '',
-                ai_result_json TEXT NOT NULL DEFAULT '{}',
+                ai_result_json TEXT NOT NULL DEFAULT '{{}}',
                 extraction_method TEXT NOT NULL DEFAULT 'rule',
                 account_reason TEXT NOT NULL DEFAULT '',
                 possible_duplicate INTEGER NOT NULL DEFAULT 0,
@@ -51,10 +65,6 @@ def init_document_db() -> None:
             )
             """
         )
-        existing_columns = {
-            row["name"]
-            for row in connection.execute("PRAGMA table_info(documents)")
-        }
         migrations = {
             "possible_duplicate": (
                 "INTEGER NOT NULL DEFAULT 0"
@@ -66,11 +76,7 @@ def init_document_db() -> None:
                 "INTEGER NOT NULL DEFAULT 0"
             ),
         }
-        for column, definition in migrations.items():
-            if column not in existing_columns:
-                connection.execute(
-                    f"ALTER TABLE documents ADD COLUMN {column} {definition}"
-                )
+        add_missing_columns(connection, "documents", migrations)
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_documents_transaction_date "
             "ON documents(transaction_date)"
@@ -87,7 +93,7 @@ def _normalize_vendor_name(value: str | None) -> str:
 
 
 def _find_duplicate_ids(
-    connection: sqlite3.Connection,
+    connection: Connection,
     transaction_date: str,
     vendor_name: str,
     total_amount: int,
@@ -124,7 +130,7 @@ def _record_vendor_name(record: dict) -> str:
 def create_document(record: dict, file_path: str) -> tuple[int, list[int]]:
     ai_result = record.get("ai_result") or {}
     with _connection() as connection:
-        connection.execute("BEGIN IMMEDIATE")
+        begin_document_write(connection)
         transaction_date = _record_transaction_date(record)
         vendor_name = _record_vendor_name(record)
         total_amount = record.get("total_amount") or 0
@@ -134,8 +140,7 @@ def create_document(record: dict, file_path: str) -> tuple[int, list[int]]:
             vendor_name,
             total_amount,
         )
-        cursor = connection.execute(
-            """
+        query = """
             INSERT INTO documents (
                 filename, document_type, transaction_date, vendor_name,
                 account_title, invoice_number, tax_breakdown, total_amount,
@@ -144,7 +149,11 @@ def create_document(record: dict, file_path: str) -> tuple[int, list[int]]:
                 duplicate_ids_json, needs_review
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
+            """
+        if isinstance(connection, PostgresConnection):
+            query += " RETURNING id"
+        cursor = connection.execute(
+            query,
             (
                 record["filename"],
                 record["document_type"],
@@ -165,11 +174,16 @@ def create_document(record: dict, file_path: str) -> tuple[int, list[int]]:
                 int(bool(record.get("needs_review"))),
             ),
         )
+        document_id = (
+            cursor.fetchone()["id"]
+            if isinstance(connection, PostgresConnection)
+            else cursor.lastrowid
+        )
         connection.commit()
-        return int(cursor.lastrowid), duplicate_ids
+        return int(document_id), duplicate_ids
 
 
-def _row_to_record(row: sqlite3.Row) -> dict:
+def _row_to_record(row: sqlite3.Row | dict) -> dict:
     vendor_name = row["vendor_name"]
     return {
         "id": row["id"],
@@ -216,9 +230,9 @@ def list_documents(
             parameters,
         ).fetchall()
         total_amount = connection.execute(
-            "SELECT COALESCE(SUM(total_amount), 0) FROM documents" + where_clause,
+            "SELECT COALESCE(SUM(total_amount), 0) AS total FROM documents" + where_clause,
             parameters,
-        ).fetchone()[0]
+        ).fetchone()["total"]
     records = [_row_to_record(row) for row in rows]
     duplicate_groups: dict[tuple[str, str, int], list[dict]] = {}
     for record in records:
@@ -249,7 +263,7 @@ def update_document(
     needs_review: bool = False,
 ) -> tuple[bool, list[int]]:
     with _connection() as connection:
-        connection.execute("BEGIN IMMEDIATE")
+        begin_document_write(connection)
         existing = connection.execute(
             "SELECT id FROM documents WHERE id = ?",
             (document_id,),
