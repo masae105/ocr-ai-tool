@@ -7,7 +7,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 DEFAULT_PROVIDER = "gemini"
-DEFAULT_GEMINI_MODEL = "gemini-helium"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-2.5-flash-lite"
 
 SUPPORTED_PROVIDERS = {
     "mock": "mock",
@@ -95,3 +96,11 @@ def get_gemini_model() -> str:
 
     raw = os.environ.get("GEMINI_MODEL")
     return raw.strip() if raw and raw.strip() else DEFAULT_GEMINI_MODEL
+
+
+def get_gemini_fallback_model() -> str:
+    """環境変数 GEMINI_FALLBACK_MODEL を返し、未設定時は既定モデルを使います。"""
+    _load_dotenv_once()
+
+    raw = os.environ.get("GEMINI_FALLBACK_MODEL")
+    return raw.strip() if raw and raw.strip() else DEFAULT_GEMINI_FALLBACK_MODEL

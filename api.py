@@ -1,6 +1,9 @@
+import base64
+import binascii
 import os
 import logging
 import mimetypes
+import secrets
 import shutil
 import sys
 import tempfile
@@ -16,9 +19,16 @@ from typing import AsyncIterator, Literal
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, PlainTextResponse, Response
+from fastapi.routing import APIRoute
+from fastapi.staticfiles import StaticFiles
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
+from PIL import Image, ImageOps, UnidentifiedImageError
+from pillow_heif import register_heif_opener
+from starlette.datastructures import Headers
+from starlette.routing import Match, get_route_path
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -53,6 +63,11 @@ from schemas import (
 
 logger = logging.getLogger(__name__)
 
+MAX_IMAGE_SIDE = 1600
+JPEG_QUALITY = 85
+
+register_heif_opener()
+
 DOCUMENT_TYPE_LABELS = {
     "invoice": "請求書",
     "receipt": "レシート",
@@ -70,9 +85,60 @@ def _excel_display_width(value: object) -> int:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    if bool(os.environ.get("BASIC_AUTH_USERNAME")) != bool(
+        os.environ.get("BASIC_AUTH_PASSWORD")
+    ):
+        logger.warning("Basic認証の設定が片方のみのため、認証は無効です。")
     init_db()
     init_document_db()
     yield
+
+
+class _BasicAuthMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        if scope["method"] == "GET" and get_route_path(scope) == "/api/health":
+            await self.app(scope, receive, send)
+            return
+
+        username = os.environ.get("BASIC_AUTH_USERNAME", "")
+        password = os.environ.get("BASIC_AUTH_PASSWORD", "")
+        if not username or not password:
+            await self.app(scope, receive, send)
+            return
+
+        authorization = Headers(scope=scope).get("authorization", "")
+        scheme, _, encoded = authorization.partition(" ")
+        valid = False
+        if scheme.lower() == "basic" and encoded:
+            try:
+                decoded = base64.b64decode(encoded.strip(), validate=True).decode("utf-8")
+                supplied_username, separator, supplied_password = decoded.partition(":")
+                if separator:
+                    username_matches = secrets.compare_digest(
+                        supplied_username.encode("utf-8"), username.encode("utf-8")
+                    )
+                    password_matches = secrets.compare_digest(
+                        supplied_password.encode("utf-8"), password.encode("utf-8")
+                    )
+                    valid = username_matches and password_matches
+            except (binascii.Error, ValueError, UnicodeDecodeError):
+                pass
+
+        if not valid:
+            response = PlainTextResponse(
+                "Unauthorized",
+                status_code=401,
+                headers={"WWW-Authenticate": 'Basic realm="ocr-ai-tool"'},
+            )
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
 
 
 app = FastAPI(title="Invoice API", lifespan=lifespan)
@@ -84,6 +150,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(_BasicAuthMiddleware)
 
 
 @app.get("/api/health")
@@ -165,6 +232,38 @@ def _validate_transaction_date(value: str | None) -> None:
             status_code=422,
             detail="取引日はYYYY-MM-DD形式で指定してください。",
         )
+
+
+def _normalize_image_file(
+    file_path: str,
+    filename: str,
+    content_type: str | None,
+) -> tuple[str, str | None]:
+    suffix = Path(filename).suffix.lower()
+    guessed_type = mimetypes.guess_type(filename)[0]
+    if suffix == ".pdf" or not (
+        (content_type or "").lower().startswith("image/")
+        or (guessed_type or "").startswith("image/")
+        or suffix in {".heic", ".heif"}
+    ):
+        return file_path, content_type
+
+    try:
+        with Image.open(file_path) as image:
+            with ImageOps.exif_transpose(image) as oriented:
+                with oriented.convert("RGB") as rgb_image:
+                    rgb_image.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE))
+                    output = tempfile.NamedTemporaryFile(suffix=".jpg", delete=False)
+                    normalized_path = output.name
+                    try:
+                        with output:
+                            rgb_image.save(output, format="JPEG", quality=JPEG_QUALITY)
+                    except BaseException:
+                        os.unlink(normalized_path)
+                        raise
+    except UnidentifiedImageError as exc:
+        raise ValueError("画像ファイルを読み込めませんでした。") from exc
+    return normalized_path, "image/jpeg"
 
 
 def _analyze_invoice_path(
@@ -289,6 +388,7 @@ def analyze_invoice(
 ) -> InvoiceRecordSchema:
     request_started_at = time.perf_counter()
     temp_path = None
+    normalized_path = None
     stored_upload_path = None
     document_saved = False
     filename = file.filename or "upload"
@@ -301,15 +401,28 @@ def analyze_invoice(
             temp_path = temp_file.name
             shutil.copyfileobj(file.file, temp_file)
 
+        normalized_path, normalized_type = _normalize_image_file(
+            temp_path, filename, file.content_type
+        )
         record = _analyze_invoice_path(
-            temp_path,
+            normalized_path,
             filename,
-            file.content_type,
+            normalized_type,
             analysis_mode,
         )
         suffix = Path(filename).suffix.lower()
-        if suffix not in {".png", ".jpg", ".jpeg", ".pdf"}:
-            suffix = ".bin"
+        guessed_type = mimetypes.guess_type(filename)[0] or ""
+        if (
+            suffix not in {".pdf", ".heic", ".heif"}
+            and not guessed_type.startswith("image/")
+        ):
+            suffix = (
+                mimetypes.guess_extension(
+                    (file.content_type or "").split(";", 1)[0].strip().lower()
+                )
+                if normalized_path != temp_path
+                else None
+            ) or ".bin"
         stored_upload_path = UPLOADS_DIR / f"{uuid.uuid4().hex}{suffix}"
         shutil.copyfile(temp_path, stored_upload_path)
         document_id, duplicate_ids = create_document(
@@ -328,8 +441,12 @@ def analyze_invoice(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:
         try:
-            if temp_path is not None:
-                os.unlink(temp_path)
+            try:
+                if normalized_path is not None and normalized_path != temp_path:
+                    os.unlink(normalized_path)
+            finally:
+                if temp_path is not None:
+                    os.unlink(temp_path)
         finally:
             if (
                 not document_saved
@@ -411,11 +528,18 @@ def reanalyze_saved_document(document_id: int) -> InvoiceRecordSchema:
     if path.parent != UPLOADS_DIR.resolve() or not path.is_file():
         raise HTTPException(status_code=404, detail="原本ファイルが見つかりません。")
 
+    normalized_path = None
     try:
-        record = _analyze_invoice_path(
+        normalized_path, normalized_type = _normalize_image_file(
             str(path),
             source["filename"],
-            mimetypes.guess_type(source["filename"])[0],
+            mimetypes.guess_type(source["filename"])[0]
+            or mimetypes.guess_type(path.name)[0],
+        )
+        record = _analyze_invoice_path(
+            normalized_path,
+            source["filename"],
+            normalized_type,
         )
         if record.needs_review:
             raise HTTPException(
@@ -440,11 +564,15 @@ def reanalyze_saved_document(document_id: int) -> InvoiceRecordSchema:
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:
-        logger.info(
-            "全体: %.2f秒 (operation=reanalyze, filename=%s)",
-            time.perf_counter() - request_started_at,
-            source["filename"],
-        )
+        try:
+            if normalized_path is not None and normalized_path != str(path):
+                os.unlink(normalized_path)
+        finally:
+            logger.info(
+                "全体: %.2f秒 (operation=reanalyze, filename=%s)",
+                time.perf_counter() - request_started_at,
+                source["filename"],
+            )
 
 
 @app.delete("/api/documents/{document_id}", status_code=204)
@@ -541,3 +669,41 @@ def validate_invoice(record: InvoiceRecordSchema) -> ValidateResponse:
         amount_check="OK" if is_ok else "NG",
         errors=errors,
     )
+
+
+class _FrontendRoute(APIRoute):
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        if scope["type"] == "http":
+            path = get_route_path(scope)
+            if path == "/api" or path.startswith("/api/") or path == "/healthz":
+                return Match.NONE, {}
+        return super().matches(scope)
+
+
+def _mount_frontend(application: FastAPI, dist_dir: Path) -> None:
+    if not dist_dir.is_dir():
+        return
+
+    dist_dir = dist_dir.resolve()
+    assets_dir = dist_dir / "assets"
+    if assets_dir.is_dir():
+        application.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+    def frontend(path: str) -> FileResponse:
+        if path == "assets" or path.startswith("assets/"):
+            raise HTTPException(status_code=404)
+        requested = (dist_dir / path).resolve()
+        if not requested.is_relative_to(dist_dir):
+            raise HTTPException(status_code=404)
+        return FileResponse(requested if requested.is_file() else dist_dir / "index.html")
+
+    application.router.add_api_route(
+        "/{path:path}",
+        frontend,
+        methods=["GET"],
+        include_in_schema=False,
+        route_class_override=_FrontendRoute,
+    )
+
+
+_mount_frontend(app, PROJECT_ROOT / "frontend" / "dist")

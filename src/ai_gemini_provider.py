@@ -1,16 +1,18 @@
 import base64
 import json
 import logging
+import math
 import mimetypes
+import os
 import re
 import time
 from datetime import date
 from pathlib import Path
-from typing import Literal
+from typing import Callable, Literal, TypeVar
 
 from pydantic import BaseModel
 
-from ai_config import get_gemini_api_key, get_gemini_model
+from ai_config import get_gemini_api_key, get_gemini_fallback_model, get_gemini_model
 from ai_provider import AIProvider
 
 
@@ -53,6 +55,65 @@ _DATA_FIELDS = (
 
 logger = logging.getLogger(__name__)
 
+_ResponseT = TypeVar("_ResponseT")
+
+
+def _gemini_timeout_ms() -> int:
+    raw = os.environ.get("GEMINI_TIMEOUT_SECONDS", "90")
+    try:
+        milliseconds = float(raw) * 1000
+    except ValueError as exc:
+        raise ValueError("GEMINI_TIMEOUT_SECONDS は正の秒数で指定してください。") from exc
+    if not math.isfinite(milliseconds) or milliseconds <= 0:
+        raise ValueError("GEMINI_TIMEOUT_SECONDS は正の秒数で指定してください。")
+    return math.ceil(milliseconds)
+
+
+def _create_with_retry(
+    create: Callable[..., _ResponseT],
+    *,
+    model: str,
+    generation_config: dict[str, int | str],
+    **kwargs: object,
+) -> _ResponseT:
+    from google.genai._interactions_errors import InternalServerError
+    from google.genai.errors import ServerError
+
+    def create_for_model(selected_model: str) -> _ResponseT:
+        config = generation_config.copy()
+        if selected_model.rsplit("/", 1)[-1].startswith("gemini-2.5-"):
+            config.pop("thinking_level", None)
+        return create(model=selected_model, generation_config=config, **kwargs)
+
+    for delay in (1, 2):
+        try:
+            return create_for_model(model)
+        except (InternalServerError, ServerError) as exc:
+            status = exc.status_code if isinstance(exc, InternalServerError) else exc.code
+            if status not in {500, 502, 503, 504}:
+                raise
+            logger.warning(
+                "Gemini API が一時的に利用できないため再試行します: status=%s, delay=%s秒",
+                status,
+                delay,
+            )
+            time.sleep(delay)
+    try:
+        return create_for_model(model)
+    except (InternalServerError, ServerError) as exc:
+        status = exc.status_code if isinstance(exc, InternalServerError) else exc.code
+        if status != 503:
+            raise
+        fallback_model = get_gemini_fallback_model()
+        if fallback_model == model:
+            raise
+        logger.warning(
+            "Gemini API の503が続いたためフォールバックモデルを使用します: model=%s, fallback=%s",
+            model,
+            fallback_model,
+        )
+        return create_for_model(fallback_model)
+
 
 class GeminiProvider(AIProvider):
     """Gemini APIで請求書の整合性を確認します。"""
@@ -87,11 +148,12 @@ class GeminiProvider(AIProvider):
             with genai.Client(
                 api_key=api_key,
                 http_options=types.HttpOptions(
-                    timeout=20_000,
+                    timeout=_gemini_timeout_ms(),
                     retry_options=types.HttpRetryOptions(attempts=1),
                 ),
             ) as client:
-                response = client.interactions.create(
+                response = _create_with_retry(
+                    client.interactions.create,
                     model=model,
                     input=(
                         "請求書の抽出データを確認し、金額や内容の問題を簡潔に分析してください。"
@@ -181,11 +243,12 @@ class GeminiProvider(AIProvider):
             with genai.Client(
                 api_key=api_key,
                 http_options=types.HttpOptions(
-                    timeout=20_000,
+                    timeout=_gemini_timeout_ms(),
                     retry_options=types.HttpRetryOptions(attempts=1),
                 ),
             ) as client:
-                response = client.interactions.create(
+                response = _create_with_retry(
+                    client.interactions.create,
                     model=model,
                     input=[
                         {
