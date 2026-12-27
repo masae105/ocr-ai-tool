@@ -9,7 +9,6 @@ import sys
 import tempfile
 import time
 import unicodedata
-import uuid
 from io import BytesIO
 from contextlib import asynccontextmanager
 from datetime import date
@@ -51,6 +50,7 @@ from document_db import (
     list_documents,
     update_document,
 )
+from original_storage import OriginalStorage
 from validator import check_total_amount
 from schemas import (
     AiResultSchema,
@@ -91,6 +91,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.warning("Basic認証は無効です。ユーザー名とパスワードが未設定または空です。")
     elif username_set != password_set:
         logger.warning("Basic認証の設定が片方のみのため、認証は無効です。")
+    OriginalStorage(UPLOADS_DIR)
     init_db()
     init_document_db()
     yield
@@ -391,9 +392,10 @@ def analyze_invoice(
     request_started_at = time.perf_counter()
     temp_path = None
     normalized_path = None
-    stored_upload_path = None
+    stored_reference = None
     document_saved = False
     filename = file.filename or "upload"
+    storage = OriginalStorage(UPLOADS_DIR)
 
     try:
         with tempfile.NamedTemporaryFile(
@@ -425,11 +427,11 @@ def analyze_invoice(
                 if normalized_path != temp_path
                 else None
             ) or ".bin"
-        stored_upload_path = UPLOADS_DIR / f"{uuid.uuid4().hex}{suffix}"
-        shutil.copyfile(temp_path, stored_upload_path)
+        stored_reference = storage.new_reference(suffix)
+        storage.save(temp_path, stored_reference)
         document_id, duplicate_ids = create_document(
             record.model_dump(),
-            str(stored_upload_path),
+            stored_reference,
         )
         document_saved = True
         return record.model_copy(
@@ -450,12 +452,8 @@ def analyze_invoice(
                 if temp_path is not None:
                     os.unlink(temp_path)
         finally:
-            if (
-                not document_saved
-                and stored_upload_path is not None
-                and stored_upload_path.exists()
-            ):
-                stored_upload_path.unlink()
+            if not document_saved and stored_reference is not None:
+                storage.delete(stored_reference)
             logger.info(
                 "全体: %.2f秒 (filename=%s)",
                 time.perf_counter() - request_started_at,
@@ -484,17 +482,27 @@ def get_documents(
     )
 
 
+class _TemporaryFileResponse(FileResponse):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            Path(self.path).unlink(missing_ok=True)
+
+
 @app.get("/api/documents/{document_id}/file")
 def get_document_file(document_id: int) -> FileResponse:
     source = get_document_source(document_id)
     if not source:
         raise HTTPException(status_code=404, detail="書類が見つかりません。")
 
-    path = Path(source["file_path"]).resolve()
-    if path.parent != UPLOADS_DIR.resolve() or not path.is_file():
-        raise HTTPException(status_code=404, detail="原本ファイルが見つかりません。")
+    try:
+        path, temporary = OriginalStorage(UPLOADS_DIR).materialize(source["file_path"])
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="原本ファイルが見つかりません。") from exc
 
-    return FileResponse(path, filename=source["filename"])
+    response_type = _TemporaryFileResponse if temporary else FileResponse
+    return response_type(path, filename=source["filename"])
 
 
 @app.put("/api/documents/{document_id}", response_model=InvoiceRecordSchema)
@@ -526,9 +534,10 @@ def reanalyze_saved_document(document_id: int) -> InvoiceRecordSchema:
     if not source:
         raise HTTPException(status_code=404, detail="書類が見つかりません。")
 
-    path = Path(source["file_path"]).resolve()
-    if path.parent != UPLOADS_DIR.resolve() or not path.is_file():
-        raise HTTPException(status_code=404, detail="原本ファイルが見つかりません。")
+    try:
+        path, temporary = OriginalStorage(UPLOADS_DIR).materialize(source["file_path"])
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="原本ファイルが見つかりません。") from exc
 
     normalized_path = None
     try:
@@ -570,23 +579,28 @@ def reanalyze_saved_document(document_id: int) -> InvoiceRecordSchema:
             if normalized_path is not None and normalized_path != str(path):
                 os.unlink(normalized_path)
         finally:
-            logger.info(
-                "全体: %.2f秒 (operation=reanalyze, filename=%s)",
-                time.perf_counter() - request_started_at,
-                source["filename"],
-            )
+            try:
+                if temporary:
+                    path.unlink(missing_ok=True)
+            finally:
+                logger.info(
+                    "全体: %.2f秒 (operation=reanalyze, filename=%s)",
+                    time.perf_counter() - request_started_at,
+                    source["filename"],
+                )
 
 
 @app.delete("/api/documents/{document_id}", status_code=204)
 def remove_saved_document(document_id: int) -> Response:
+    source = get_document_source(document_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="書類が見つかりません。")
+
+    if source["file_path"]:
+        OriginalStorage(UPLOADS_DIR).delete(source["file_path"])
     deleted, stored_path = delete_document(document_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="書類が見つかりません。")
-
-    if stored_path:
-        path = Path(stored_path).resolve()
-        if path.parent == UPLOADS_DIR.resolve() and path.is_file():
-            path.unlink()
     return Response(status_code=204)
 
 
